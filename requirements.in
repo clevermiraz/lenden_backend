@@ -1,0 +1,22 @@
+# Django 5.2 LTS (Long Term Support - supported until April 2028)
+# This is the current LTS version as of 2026
+# Django 4.2 LTS ended extended support in April 2026
+Django==5.2.10
+
+# Django REST Framework - latest stable version compatible with Django 5.2
+djangorestframework==3.16.1
+
+# JWT Authentication - latest stable version compatible with Django 5.2
+djangorestframework-simplejwt==5.5.1
+
+# CORS headers - latest stable version compatible with Django 5.2
+django-cors-headers==4.9.0
+
+# PostgreSQL adapter - latest stable binary version
+psycopg2-binary==2.9.11
+
+# Environment variable management - stable version
+python-decouple==3.8
+
+# pip-tools for dependency management
+pip-tools==7.4.1
