@@ -4,6 +4,6 @@ from .models import Shop
 
 @admin.register(Shop)
 class ShopAdmin(admin.ModelAdmin):
-    list_display = ['name', 'owner', 'shop_type', 'created_at']
-    list_filter = ['shop_type', 'created_at']
-    search_fields = ['name', 'owner__phone_number']
+    list_display = ['name', 'owner', 'phone_number', 'created_at']
+    list_filter = ['created_at']
+    search_fields = ['name', 'phone_number', 'address', 'owner__username']

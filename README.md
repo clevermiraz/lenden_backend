@@ -239,3 +239,34 @@ Private project - All rights reserved
 
 All packages are pinned with specific versions, so the project should run reliably even after 5–10 years. The setup uses pip-tools for
 reproducible dependency management.
+
+## Best practice workflow
+
+During development/testing:
+
+1. Create test migrations as needed
+2. Test them locally
+3. Before committing to main/production:
+   • Review all migrations
+   • Delete unnecessary test migrations
+   • Or squash them into a single migration
+
+Before production deployment:
+
+     1 │# Check for unapplied migrations
+     2 │python manage.py showmigrations
+     3 │
+     4 │# Review what will be applied
+     5 │python manage.py migrate --plan
+     6 │
+     7 │# If you have too many migrations, squash them
+     8 │python manage.py squashmigrations app_name 0001 0010
+
+Real-world recommendation
+
+Keep migrations in git, but:
+
+1. Review before committing — don't commit test migrations blindly
+2. Clean up before production — remove or squash test migrations
+3. Use --check in CI/CD to catch missing migrations
+4. Document complex migrations — add comments for non-obvious changes

@@ -4,8 +4,9 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from django.contrib.auth.models import User
 from shops.models import Shop
-from accounts.models import Customer, Notification, User
+from accounts.models import Customer, Notification, CustomerUser
 from .serializers import CustomerSerializer, CustomerCreateSerializer
 
 logger = logging.getLogger(__name__)
@@ -27,13 +28,9 @@ class CustomerListCreateAPIView(APIView):
                 - 200 OK:
                 - 404 Not Found:
         """
-        try:
-            shop = Shop.objects.get(owner=request.user)
-        except Shop.DoesNotExist:
-            return Response({
-                'message': 'Shop not found. Please create a shop first.'
-            }, status=status.HTTP_404_NOT_FOUND)
+        from utils.shortcut import get_user_shop
         
+        shop = get_user_shop(request.user)
         customers = Customer.objects.filter(shop=shop)
         serializer = CustomerSerializer(customers, many=True)
         return Response({
@@ -45,75 +42,67 @@ class CustomerListCreateAPIView(APIView):
         Create a new customer
         Args:
             request (HttpRequest): request contains
-             - phone (str) or phone_number (str)
+             - phone (str) or phoneNumber (str)
              - name (str, optional)
         Returns:
             Response: JSONResponse
                 - 201 Created:
                 - 400 Bad Request:
         """
-        try:
-            shop = Shop.objects.get(owner=request.user)
-        except Shop.DoesNotExist:
+        from utils.shortcut import get_user_shop
+        from django.db import transaction as db_transaction
+        
+        shop = get_user_shop(request.user)
+        
+        data = request.data
+        phone_number = data.get('phone') or data.get('phoneNumber')
+        name = data.get('name', '')
+        
+        # Validation
+        if not phone_number:
             return Response({
-                'message': 'Shop not found. Please create a shop first.'
-            }, status=status.HTTP_404_NOT_FOUND)
+                'message': 'Phone number is required'
+            }, status=status.HTTP_400_BAD_REQUEST)
         
-        # Handle camelCase from frontend
-        data = request.data.copy()
-        if 'phone' in data:
-            data['phone_number'] = data.pop('phone')
+        if len(phone_number) < 10:
+            return Response({
+                'message': 'Invalid phone number.'
+            }, status=status.HTTP_400_BAD_REQUEST)
         
-        serializer = CustomerCreateSerializer(data=data)
-        if serializer.is_valid():
-            try:
-                phone_number = serializer.validated_data['phone_number']
-                
-                # Check if customer already exists
+        try:
+            with db_transaction.atomic():
+                # Check if customer already exists for this shop
                 customer, created = Customer.objects.get_or_create(
                     shop=shop,
                     phone_number=phone_number,
-                    defaults=serializer.validated_data
+                    defaults={'name': name}
                 )
                 
                 if not created:
                     # Update existing customer
-                    for key, value in serializer.validated_data.items():
-                        setattr(customer, key, value)
+                    if name:
+                        customer.name = name
                     customer.save()
                 
-                # Try to find or create user account for customer
-                user, user_created = User.objects.get_or_create(
-                    phone_number=phone_number,
-                    defaults={'username': phone_number, 'is_active': True}
-                )
-                customer.user = user
-                customer.save()
-                
-                # Send notification to customer (if they have an account)
-                if user_created or not user.is_active:
-                    Notification.objects.create(
-                        user=user,
-                        notification_type='general',
-                        title='Welcome to Lenden',
-                        message=f'You have been added as a customer to {shop.name}. You can now view your ledger.'
-                    )
+                # Optionally link to CustomerUser if customer has registered
+                try:
+                    user = User.objects.get(username=phone_number)
+                    if hasattr(user, 'customer_user'):
+                        customer.customer_user = user.customer_user
+                        customer.save()
+                except User.DoesNotExist:
+                    pass  # Customer not registered yet, that's fine
                 
                 return Response({
                     'message': 'Customer created/updated successfully',
                     'customer': CustomerSerializer(customer).data
                 }, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
-            except Exception as e:
-                logger.error(f"Error creating customer: {str(e)}", exc_info=True)
-                return Response({
-                    'message': 'Server Error',
-                    'error': str(e)
-                }, status=status.HTTP_400_BAD_REQUEST)
-        
-        return Response({
-            'message': 'Failed to create customer',
-            'error': serializer.errors
-        }, status=status.HTTP_400_BAD_REQUEST)
+        except Exception as e:
+            logger.error(f"Error creating customer: {str(e)}", exc_info=True)
+            return Response({
+                'message': 'Server Error',
+                'error': str(e)
+            }, status=status.HTTP_400_BAD_REQUEST)
 
 
 class CustomerDetailUpdateAPIView(APIView):
@@ -133,15 +122,13 @@ class CustomerDetailUpdateAPIView(APIView):
                 - 200 OK:
                 - 404 Not Found:
         """
+        from utils.shortcut import get_user_shop
+        
+        shop = get_user_shop(request.user)
         try:
-            shop = Shop.objects.get(owner=request.user)
             customer = Customer.objects.get(id=customer_id, shop=shop)
             serializer = CustomerSerializer(customer)
             return Response(serializer.data, status=status.HTTP_200_OK)
-        except Shop.DoesNotExist:
-            return Response({
-                'message': 'Shop not found'
-            }, status=status.HTTP_404_NOT_FOUND)
         except Customer.DoesNotExist:
             return Response({
                 'message': 'Customer not found'
@@ -158,28 +145,28 @@ class CustomerDetailUpdateAPIView(APIView):
                 - 200 OK:
                 - 404 Not Found:
         """
+        from utils.shortcut import get_user_shop
+        
+        shop = get_user_shop(request.user)
         try:
-            shop = Shop.objects.get(owner=request.user)
             customer = Customer.objects.get(id=customer_id, shop=shop)
-            serializer = CustomerSerializer(customer, data=request.data, partial=False)
-            if serializer.is_valid():
-                serializer.save()
-                return Response({
-                    'message': 'Customer updated successfully',
-                    'customer': serializer.data
-                }, status=status.HTTP_200_OK)
-            return Response({
-                'message': 'Failed to update customer',
-                'error': serializer.errors
-            }, status=status.HTTP_400_BAD_REQUEST)
-        except Shop.DoesNotExist:
-            return Response({
-                'message': 'Shop not found'
-            }, status=status.HTTP_404_NOT_FOUND)
         except Customer.DoesNotExist:
             return Response({
                 'message': 'Customer not found'
             }, status=status.HTTP_404_NOT_FOUND)
+        
+        data = request.data
+        name = data.get('name')
+        
+        # Update customer
+        if name is not None:
+            customer.name = name
+        customer.save()
+        
+        return Response({
+            'message': 'Customer updated successfully',
+            'customer': CustomerSerializer(customer).data
+        }, status=status.HTTP_200_OK)
 
     def patch(self, request, customer_id):
         """
@@ -192,25 +179,25 @@ class CustomerDetailUpdateAPIView(APIView):
                 - 200 OK:
                 - 404 Not Found:
         """
+        from utils.shortcut import get_user_shop
+        
+        shop = get_user_shop(request.user)
         try:
-            shop = Shop.objects.get(owner=request.user)
             customer = Customer.objects.get(id=customer_id, shop=shop)
-            serializer = CustomerSerializer(customer, data=request.data, partial=True)
-            if serializer.is_valid():
-                serializer.save()
-                return Response({
-                    'message': 'Customer updated successfully',
-                    'customer': serializer.data
-                }, status=status.HTTP_200_OK)
-            return Response({
-                'message': 'Failed to update customer',
-                'error': serializer.errors
-            }, status=status.HTTP_400_BAD_REQUEST)
-        except Shop.DoesNotExist:
-            return Response({
-                'message': 'Shop not found'
-            }, status=status.HTTP_404_NOT_FOUND)
         except Customer.DoesNotExist:
             return Response({
                 'message': 'Customer not found'
             }, status=status.HTTP_404_NOT_FOUND)
+        
+        data = request.data
+        name = data.get('name')
+        
+        # Update customer
+        if name is not None:
+            customer.name = name
+        customer.save()
+        
+        return Response({
+            'message': 'Customer updated successfully',
+            'customer': CustomerSerializer(customer).data
+        }, status=status.HTTP_200_OK)

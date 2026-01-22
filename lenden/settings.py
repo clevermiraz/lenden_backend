@@ -127,8 +127,8 @@ MEDIA_ROOT = BASE_DIR / 'media'
 # Default primary key field type
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
-# Custom User Model
-AUTH_USER_MODEL = 'accounts.User'
+# Using Django's default User model (like amal-backend)
+# AUTH_USER_MODEL = 'accounts.User'  # Removed - using default User model
 
 # REST Framework Configuration
 REST_FRAMEWORK = {

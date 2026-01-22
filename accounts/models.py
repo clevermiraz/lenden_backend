@@ -1,4 +1,4 @@
-from django.contrib.auth.models import AbstractUser, BaseUserManager
+from django.contrib.auth.models import User
 from django.db import models
 from django.utils import timezone
 from datetime import timedelta
@@ -15,54 +15,44 @@ class BaseModel(models.Model):
         abstract = True
 
 
-class UserManager(BaseUserManager):
-    """Custom user manager for phone number authentication"""
-    
-    def create_user(self, phone_number, password=None, **extra_fields):
-        if not phone_number:
-            raise ValueError('The phone_number field must be set')
-        user = self.model(phone_number=phone_number, username=phone_number, **extra_fields)
-        user.set_password(password)
-        user.save(using=self._db)
-        return user
-    
-    def create_superuser(self, phone_number, password=None, **extra_fields):
-        extra_fields.setdefault('is_staff', True)
-        extra_fields.setdefault('is_superuser', True)
-        
-        if extra_fields.get('is_staff') is not True:
-            raise ValueError('Superuser must have is_staff=True.')
-        if extra_fields.get('is_superuser') is not True:
-            raise ValueError('Superuser must have is_superuser=True.')
-        
-        return self.create_user(phone_number, password, **extra_fields)
-
-
-class User(AbstractUser):
-    """Custom User model with phone number as primary identifier"""
-    phone_number = models.CharField(max_length=20, unique=True)
-    email = models.EmailField(blank=True, null=True)
-    
-    USERNAME_FIELD = 'phone_number'
-    REQUIRED_FIELDS = []
-    
-    objects = UserManager()
+class ShopOwner(BaseModel):
+    """Shop Owner Profile - OneToOne with User (like Teacher in amal-backend)"""
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='shop_owner')
+    phone_number = models.CharField(max_length=20, unique=True, null=True, blank=True,
+                                    help_text="Phone number in E.164 format without '+', e.g. 01641055311")
     
     class Meta:
-        verbose_name = 'User'
-        verbose_name_plural = 'Users'
-        ordering = ['-date_joined']
+        verbose_name = 'Shop Owner'
+        verbose_name_plural = 'Shop Owners'
+        ordering = ['-created_at']
     
     def __str__(self):
-        return self.phone_number or self.username
+        return f"Shop Owner - {self.user.username}"
+
+
+class CustomerUser(BaseModel):
+    """Customer User Profile - OneToOne with User"""
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='customer_user')
+    phone_number = models.CharField(max_length=20, unique=True, null=True, blank=True,
+                                    help_text="Phone number in E.164 format without '+', e.g. 01641055311")
+    
+    class Meta:
+        verbose_name = 'Customer User'
+        verbose_name_plural = 'Customer Users'
+        ordering = ['-created_at']
+    
+    def __str__(self):
+        return f"Customer - {self.user.username}"
 
 
 class Customer(BaseModel):
-    """Customer model - linked to shop and user"""
+    """Customer model - shop's customer record (not individual, belongs to shop)"""
     shop = models.ForeignKey('shops.Shop', on_delete=models.CASCADE, related_name='customers')
     phone_number = models.CharField(max_length=20)
     name = models.CharField(max_length=200, blank=True, null=True)
-    user = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='customer_accounts')
+    customer_user = models.ForeignKey('CustomerUser', on_delete=models.SET_NULL, null=True, blank=True, 
+                                     related_name='customer_records',
+                                     help_text="Optional link to CustomerUser if customer has registered")
     
     class Meta:
         unique_together = ['shop', 'phone_number']
@@ -70,6 +60,11 @@ class Customer(BaseModel):
     
     def __str__(self):
         return f"{self.name or self.phone_number} - {self.shop.name}"
+    
+    @property
+    def user(self):
+        """Get User from CustomerUser for backward compatibility"""
+        return self.customer_user.user if self.customer_user else None
 
 
 class Subscription(models.Model):
@@ -95,7 +90,7 @@ class Subscription(models.Model):
         ordering = ['-created_at']
     
     def __str__(self):
-        return f"{self.user.phone_number} - {self.status}"
+        return f"{self.user.username} - {self.status}"
     
     def save(self, *args, **kwargs):
         if not self.trial_end_date:
@@ -150,4 +145,4 @@ class Notification(models.Model):
         ordering = ['-created_at']
     
     def __str__(self):
-        return f"{self.user.phone_number} - {self.title}"
+        return f"{self.user.username} - {self.title}"

@@ -2,7 +2,7 @@ from django.urls import path
 from rest_framework_simplejwt.views import TokenRefreshView
 
 from .views import (
-    CustomerAPIView,
+    CustomerShopsAPIView,
     NotificationListAPIView,
     NotificationReadAPIView,
     NotificationReadAllAPIView,
@@ -22,14 +22,13 @@ urlpatterns = [
     # Profile
     path('profile/', ProfileAPIView.as_view(), name='profile'),
     
+    # Customer shops (for customers to see shops they're linked to)
+    path('customer-shops/', CustomerShopsAPIView.as_view(), name='customer_shops'),
+    
     # Notifications
     path('notifications/', NotificationListAPIView.as_view(), name='notifications'),
     path('notifications/<int:notification_id>/read/', NotificationReadAPIView.as_view(), name='mark_notification_read'),
     path('notifications/read-all/', NotificationReadAllAPIView.as_view(), name='mark_all_notifications_read'),
-    
-    # Customers
-    path('customers/', CustomerAPIView.as_view(), name='customer_list_create'),
-    path('customers/<int:customer_id>/', CustomerAPIView.as_view(), name='customer_detail_update'),
     
     # Subscriptions
     path('subscription/', SubscriptionAPIView.as_view(), name='get_subscription'),

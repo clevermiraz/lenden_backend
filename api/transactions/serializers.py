@@ -25,15 +25,13 @@ class CreditEntrySerializer(serializers.ModelSerializer):
 
 
 class CreditEntryCreateSerializer(serializers.ModelSerializer):
-    """Serializer for creating credit entry"""
+    """Serializer for creating credit entry - mainly for response representation"""
+    customerId = serializers.IntegerField(source='customer_id', read_only=True)
+    
     class Meta:
         model = CreditEntry
-        fields = ['customer', 'amount', 'date', 'description']
-    
-    def validate_amount(self, value):
-        if value <= 0:
-            raise serializers.ValidationError('Amount must be greater than zero.')
-        return value
+        fields = ['id', 'customer', 'customerId', 'amount', 'date', 'description', 'status', 'created_at']
+        read_only_fields = ['id', 'status', 'created_at']
 
 
 class CreditEntryConfirmSerializer(serializers.Serializer):
@@ -65,15 +63,14 @@ class PaymentEntrySerializer(serializers.ModelSerializer):
 
 
 class PaymentEntryCreateSerializer(serializers.ModelSerializer):
-    """Serializer for creating payment entry"""
+    """Serializer for creating payment entry - mainly for response representation"""
+    customerId = serializers.IntegerField(source='customer_id', read_only=True)
+    method = serializers.CharField(source='payment_method', read_only=True)
+    
     class Meta:
         model = PaymentEntry
-        fields = ['customer', 'amount', 'date', 'payment_method']
-    
-    def validate_amount(self, value):
-        if value <= 0:
-            raise serializers.ValidationError('Amount must be greater than zero.')
-        return value
+        fields = ['id', 'customer', 'customerId', 'amount', 'date', 'payment_method', 'method', 'status', 'created_at']
+        read_only_fields = ['id', 'status', 'created_at']
 
 
 class PaymentEntryConfirmSerializer(serializers.Serializer):

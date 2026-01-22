@@ -8,6 +8,7 @@ from .views import (
     NotificationListAPIView,
     NotificationReadAPIView,
     NotificationReadAllAPIView,
+    CustomerShopsAPIView,
 )
 
 urlpatterns = [
@@ -21,6 +22,9 @@ urlpatterns = [
     # Profile endpoints
     path('profile/', ProfileAPIView.as_view(), name='profile'),
     path('profile/update/', ProfileAPIView.as_view(), name='profile_update'),  # Frontend expects this
+    
+    # Customer shops (for customers to see shops they're linked to)
+    path('customer-shops/', CustomerShopsAPIView.as_view(), name='customer_shops'),
     
     # Notifications
     path('notifications/', NotificationListAPIView.as_view(), name='notifications'),

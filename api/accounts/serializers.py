@@ -1,10 +1,39 @@
 from rest_framework import serializers
-from accounts.models import User, Notification, Customer, Subscription
+from django.contrib.auth.models import User
+from accounts.models import Notification, Customer, Subscription, ShopOwner, CustomerUser
 
 
 class UserSerializer(serializers.ModelSerializer):
     """User serializer"""
-    phone = serializers.CharField(source='phone_number')
+    phone = serializers.SerializerMethodField()
+    userType = serializers.SerializerMethodField()
+    
+    class Meta:
+        model = User
+        fields = ['id', 'phone', 'email', 'first_name', 'last_name', 'userType', 'date_joined']
+        read_only_fields = ['id', 'date_joined']
+    
+    def get_phone(self, obj):
+        """Get phone number from profile model"""
+        if hasattr(obj, 'shop_owner') and obj.shop_owner.phone_number:
+            return obj.shop_owner.phone_number
+        elif hasattr(obj, 'customer_user') and obj.customer_user.phone_number:
+            return obj.customer_user.phone_number
+        # Fallback to username (which should be phone_number)
+        return obj.username
+    
+    def get_userType(self, obj):
+        """Get user type from profile model"""
+        if hasattr(obj, 'shop_owner'):
+            return 'shop_owner'
+        elif hasattr(obj, 'customer_user'):
+            return 'customer'
+        return None
+
+
+class UserRegistrationSerializer(serializers.ModelSerializer):
+    """Serializer for user registration - mainly for response representation"""
+    phone = serializers.CharField(source='phone_number', read_only=True)
     
     class Meta:
         model = User
@@ -12,43 +41,9 @@ class UserSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'date_joined']
 
 
-class UserRegistrationSerializer(serializers.ModelSerializer):
-    """Serializer for user registration"""
-    password = serializers.CharField(write_only=True, min_length=6)
-    phone = serializers.CharField(source='phone_number', write_only=True)
-    
-    class Meta:
-        model = User
-        fields = ['phone', 'password', 'first_name', 'last_name']
-    
-    def create(self, validated_data):
-        password = validated_data.pop('password')
-        phone_number = validated_data.pop('phone_number')
-        user = User.objects.create_user(phone_number=phone_number, password=password, **validated_data)
-        return user
-
-
 class UserLoginSerializer(serializers.Serializer):
-    """Serializer for user login"""
-    phone = serializers.CharField()
-    password = serializers.CharField(write_only=True)
-    
-    def validate(self, attrs):
-        phone_number = attrs.get('phone')
-        password = attrs.get('password')
-        
-        if phone_number and password:
-            from django.contrib.auth import authenticate
-            user = authenticate(username=phone_number, password=password)
-            if not user:
-                raise serializers.ValidationError('Invalid phone number or password.')
-            if not user.is_active:
-                raise serializers.ValidationError('User account is disabled.')
-            attrs['user'] = user
-        else:
-            raise serializers.ValidationError('Must include phone and password.')
-        
-        return attrs
+    """Serializer for user login - mainly for response representation"""
+    pass  # Validation handled in view
 
 
 class NotificationSerializer(serializers.ModelSerializer):
@@ -62,7 +57,7 @@ class NotificationSerializer(serializers.ModelSerializer):
 class CustomerSerializer(serializers.ModelSerializer):
     """Customer serializer"""
     shop_name = serializers.CharField(source='shop.name', read_only=True)
-    phone = serializers.CharField(source='phone_number')
+    phone = serializers.CharField(source='phone_number', read_only=True)
     balance = serializers.SerializerMethodField()
     
     class Meta:
@@ -81,16 +76,13 @@ class CustomerSerializer(serializers.ModelSerializer):
 
 
 class CustomerCreateSerializer(serializers.ModelSerializer):
-    """Serializer for creating customer"""
+    """Serializer for creating customer - mainly for response representation"""
+    phone = serializers.CharField(source='phone_number', read_only=True)
+    
     class Meta:
         model = Customer
-        fields = ['phone_number', 'name']
-    
-    def validate_phone_number(self, value):
-        # Basic phone number validation
-        if not value or len(value) < 10:
-            raise serializers.ValidationError('Invalid phone number.')
-        return value
+        fields = ['id', 'phone', 'phone_number', 'name', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'phone_number', 'created_at', 'updated_at']
 
 
 class SubscriptionSerializer(serializers.ModelSerializer):

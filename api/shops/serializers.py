@@ -7,21 +7,19 @@ class ShopSerializer(serializers.ModelSerializer):
     """Shop serializer"""
     owner = UserSerializer(read_only=True)
     shopName = serializers.CharField(source='name', read_only=True)
+    phone_number = serializers.CharField(required=False, allow_blank=True, allow_null=True)
     
     class Meta:
         model = Shop
-        fields = ['id', 'name', 'shopName', 'shop_type', 'language', 'owner', 'created_at', 'updated_at']
+        fields = ['id', 'name', 'shopName', 'phone_number', 'address', 'owner', 'created_at', 'updated_at']
         read_only_fields = ['id', 'owner', 'created_at', 'updated_at']
 
 
 class ShopCreateSerializer(serializers.ModelSerializer):
-    """Serializer for creating shop"""
+    """Serializer for creating shop - mainly for response representation"""
+    shopName = serializers.CharField(source='name', read_only=True)
+    
     class Meta:
         model = Shop
-        fields = ['name', 'shop_type', 'language']
-    
-    def validate(self, attrs):
-        # Ensure language defaults to Bangla
-        if 'language' not in attrs:
-            attrs['language'] = 'bn'
-        return attrs
+        fields = ['id', 'name', 'shopName', 'shop_type', 'language', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'created_at', 'updated_at']

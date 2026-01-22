@@ -1,7 +1,8 @@
 from django.db import models
 from django.core.validators import MinValueValidator
 from decimal import Decimal
-from accounts.models import User, Customer, BaseModel
+from django.contrib.auth.models import User
+from accounts.models import Customer, BaseModel
 from shops.models import Shop
 
 

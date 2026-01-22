@@ -36,12 +36,9 @@ class CreditEntryAPIView(APIView):
                 - 200 OK:
                 - 404 Not Found:
         """
-        try:
-            shop = Shop.objects.get(owner=request.user)
-        except Shop.DoesNotExist:
-            return Response({
-                'message': 'Shop not found. Please create a shop first.'
-            }, status=status.HTTP_404_NOT_FOUND)
+        from utils.shortcut import get_user_shop
+        
+        shop = get_user_shop(request.user)
         
         # Optional filters
         customer_id = request.query_params.get('customer_id')
@@ -72,7 +69,7 @@ class CreditEntryAPIView(APIView):
         Create a credit entry
         Args:
             request (HttpRequest): request contains
-             - customerId (int)
+             - customerId (int) or customer_id (int)
              - amount (decimal)
              - description (str)
              - date (date, optional)
@@ -81,68 +78,96 @@ class CreditEntryAPIView(APIView):
                 - 201 Created:
                 - 400 Bad Request:
         """
-        try:
-            shop = Shop.objects.get(owner=request.user)
-        except Shop.DoesNotExist:
+        from utils.shortcut import get_user_shop
+        
+        shop = get_user_shop(request.user)
+        
+        data = request.data
+        customer_id = data.get('customerId') or data.get('customer_id')
+        amount = data.get('amount')
+        description = data.get('description', '')
+        entry_date = data.get('date')
+        
+        # Validation
+        if not customer_id:
             return Response({
-                'message': 'Shop not found. Please create a shop first.'
+                'message': 'Customer ID is required'
+            }, status=status.HTTP_400_BAD_REQUEST)
+        
+        if not amount:
+            return Response({
+                'message': 'Amount is required'
+            }, status=status.HTTP_400_BAD_REQUEST)
+        
+        try:
+            amount = float(amount)
+            if amount <= 0:
+                return Response({
+                    'message': 'Amount must be greater than zero.'
+                }, status=status.HTTP_400_BAD_REQUEST)
+        except (ValueError, TypeError):
+            return Response({
+                'message': 'Invalid amount format'
+            }, status=status.HTTP_400_BAD_REQUEST)
+        
+        # Get customer and verify ownership
+        try:
+            customer = Customer.objects.get(id=customer_id, shop=shop)
+        except Customer.DoesNotExist:
+            return Response({
+                'message': 'Customer not found'
             }, status=status.HTTP_404_NOT_FOUND)
         
-        # Handle camelCase from frontend
-        data = request.data.copy()
-        if 'customerId' in data:
+        # Parse date
+        if entry_date:
             try:
-                customer = Customer.objects.get(id=data['customerId'], shop=shop)
-                data['customer'] = customer.id
-            except Customer.DoesNotExist:
+                from datetime import datetime
+                entry_date = datetime.strptime(entry_date, '%Y-%m-%d').date()
+            except ValueError:
                 return Response({
-                    'message': 'Customer not found'
-                }, status=status.HTTP_404_NOT_FOUND)
-        
-        serializer = CreditEntryCreateSerializer(data=data)
-        if serializer.is_valid():
-            customer_id = serializer.validated_data['customer'].id
-            try:
-                customer = Customer.objects.get(id=customer_id, shop=shop)
-            except Customer.DoesNotExist:
-                return Response({
-                    'message': 'Customer not found'
-                }, status=status.HTTP_404_NOT_FOUND)
-            
-            try:
-                with db_transaction.atomic():
-                    credit_entry = CreditEntry.objects.create(
-                        shop=shop,
-                        customer=customer,
-                        amount=serializer.validated_data['amount'],
-                        date=serializer.validated_data.get('date', date.today()),
-                        description=serializer.validated_data['description']
-                    )
-                    
-                    # Create notification for customer
-                    if customer.user:
-                        Notification.objects.create(
-                            user=customer.user,
-                            notification_type='credit_entry',
-                            title='New Credit Entry',
-                            message=f'A new credit entry of {credit_entry.amount} BDT has been added. Please confirm.'
-                        )
-                    
-                    return Response({
-                        'message': 'Credit entry created successfully',
-                        'credit_entry': CreditEntrySerializer(credit_entry).data
-                    }, status=status.HTTP_201_CREATED)
-            except Exception as e:
-                logger.error(f"Error creating credit entry: {str(e)}", exc_info=True)
-                return Response({
-                    'message': 'Server Error',
-                    'error': str(e)
+                    'message': 'Invalid date format. Use YYYY-MM-DD.'
                 }, status=status.HTTP_400_BAD_REQUEST)
+        else:
+            entry_date = date.today()
         
-        return Response({
-            'message': 'Failed to create credit entry',
-            'error': serializer.errors
-        }, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            with db_transaction.atomic():
+                # Auto-approve if customer is not registered (no customer_user linked)
+                # Check if customer has a linked customer_user (registered customer)
+                has_registered_customer = customer.customer_user is not None
+                status_value = 'confirmed' if not has_registered_customer else 'pending'
+                
+                logger.info(f"Creating credit entry for customer {customer.id} - customer_user: {customer.customer_user}, status: {status_value}")
+                
+                credit_entry = CreditEntry.objects.create(
+                    shop=shop,
+                    customer=customer,
+                    amount=amount,
+                    date=entry_date,
+                    description=description,
+                    status=status_value
+                )
+                
+                # Create notification for customer only if registered
+                if customer.customer_user and customer.customer_user.user:
+                    Notification.objects.create(
+                        user=customer.customer_user.user,
+                        notification_type='credit_entry',
+                        title='নতুন বাকি যোগ হয়েছে',
+                        message=f'আপনার জন্য {credit_entry.amount} টাকার নতুন বাকি যোগ হয়েছে। অনুগ্রহ করে নিশ্চিত করুন।'
+                    )
+                    logger.info(f"Notification created for user {customer.customer_user.user.id}")
+                
+                return Response({
+                    'message': 'Credit entry created successfully',
+                    'credit_entry': CreditEntrySerializer(credit_entry).data
+                }, status=status.HTTP_201_CREATED)
+        except Exception as e:
+            logger.error(f"Error creating credit entry: {str(e)}", exc_info=True)
+            return Response({
+                'message': 'Server Error',
+                'error': str(e)
+            }, status=status.HTTP_400_BAD_REQUEST)
 
 
 class CreditEntryConfirmAPIView(APIView):
@@ -177,8 +202,8 @@ class CreditEntryConfirmAPIView(APIView):
         
         try:
             credit_entry = CreditEntry.objects.get(id=credit_id)
-            # Check if user is the customer
-            if credit_entry.customer.user != request.user:
+            # Check if user is the customer (via customer_user)
+            if not credit_entry.customer.customer_user or credit_entry.customer.customer_user.user != request.user:
                 return Response({
                     'message': 'You are not authorized to confirm this entry'
                 }, status=status.HTTP_403_FORBIDDEN)
@@ -254,12 +279,9 @@ class PaymentEntryAPIView(APIView):
                 - 200 OK:
                 - 404 Not Found:
         """
-        try:
-            shop = Shop.objects.get(owner=request.user)
-        except Shop.DoesNotExist:
-            return Response({
-                'message': 'Shop not found. Please create a shop first.'
-            }, status=status.HTTP_404_NOT_FOUND)
+        from utils.shortcut import get_user_shop
+        
+        shop = get_user_shop(request.user)
         
         # Optional filters
         customer_id = request.query_params.get('customer_id')
@@ -290,80 +312,101 @@ class PaymentEntryAPIView(APIView):
         Create a payment entry
         Args:
             request (HttpRequest): request contains
-             - customerId (int)
+             - customerId (int) or customer_id (int)
              - amount (decimal)
-             - method (str): 'cash', 'bkash', 'nagad'
+             - method (str) or payment_method (str): 'cash', 'bkash', 'nagad'
              - date (date, optional)
         Returns:
             Response: JSONResponse
                 - 201 Created:
                 - 400 Bad Request:
         """
-        try:
-            shop = Shop.objects.get(owner=request.user)
-        except Shop.DoesNotExist:
+        from utils.shortcut import get_user_shop
+        
+        shop = get_user_shop(request.user)
+        
+        data = request.data
+        customer_id = data.get('customerId') or data.get('customer_id')
+        amount = data.get('amount')
+        payment_method = data.get('method') or data.get('payment_method', 'cash')
+        entry_date = data.get('date')
+        
+        # Validation
+        if not customer_id:
             return Response({
-                'message': 'Shop not found. Please create a shop first.'
+                'message': 'Customer ID is required'
+            }, status=status.HTTP_400_BAD_REQUEST)
+        
+        if not amount:
+            return Response({
+                'message': 'Amount is required'
+            }, status=status.HTTP_400_BAD_REQUEST)
+        
+        try:
+            amount = float(amount)
+            if amount <= 0:
+                return Response({
+                    'message': 'Amount must be greater than zero.'
+                }, status=status.HTTP_400_BAD_REQUEST)
+        except (ValueError, TypeError):
+            return Response({
+                'message': 'Invalid amount format'
+            }, status=status.HTTP_400_BAD_REQUEST)
+        
+        # Get customer and verify ownership
+        try:
+            customer = Customer.objects.get(id=customer_id, shop=shop)
+        except Customer.DoesNotExist:
+            return Response({
+                'message': 'Customer not found'
             }, status=status.HTTP_404_NOT_FOUND)
         
-        # Handle camelCase from frontend
-        data = request.data.copy()
-        if 'customerId' in data:
+        # Parse date
+        if entry_date:
             try:
-                customer = Customer.objects.get(id=data['customerId'], shop=shop)
-                data['customer'] = customer.id
-            except Customer.DoesNotExist:
+                from datetime import datetime
+                entry_date = datetime.strptime(entry_date, '%Y-%m-%d').date()
+            except ValueError:
                 return Response({
-                    'message': 'Customer not found'
-                }, status=status.HTTP_404_NOT_FOUND)
-        
-        if 'method' in data:
-            data['payment_method'] = data.pop('method')
-        
-        serializer = PaymentEntryCreateSerializer(data=data)
-        if serializer.is_valid():
-            customer_id = serializer.validated_data['customer'].id
-            try:
-                customer = Customer.objects.get(id=customer_id, shop=shop)
-            except Customer.DoesNotExist:
-                return Response({
-                    'message': 'Customer not found'
-                }, status=status.HTTP_404_NOT_FOUND)
-            
-            try:
-                with db_transaction.atomic():
-                    payment_entry = PaymentEntry.objects.create(
-                        shop=shop,
-                        customer=customer,
-                        amount=serializer.validated_data['amount'],
-                        date=serializer.validated_data.get('date', date.today()),
-                        payment_method=serializer.validated_data.get('payment_method', 'cash')
-                    )
-                    
-                    # Create notification for customer
-                    if customer.user:
-                        Notification.objects.create(
-                            user=customer.user,
-                            notification_type='payment_entry',
-                            title='New Payment Entry',
-                            message=f'A new payment entry of {payment_entry.amount} BDT has been recorded. Please confirm.'
-                        )
-                    
-                    return Response({
-                        'message': 'Payment entry created successfully',
-                        'payment_entry': PaymentEntrySerializer(payment_entry).data
-                    }, status=status.HTTP_201_CREATED)
-            except Exception as e:
-                logger.error(f"Error creating payment entry: {str(e)}", exc_info=True)
-                return Response({
-                    'message': 'Server Error',
-                    'error': str(e)
+                    'message': 'Invalid date format. Use YYYY-MM-DD.'
                 }, status=status.HTTP_400_BAD_REQUEST)
+        else:
+            entry_date = date.today()
         
-        return Response({
-            'message': 'Failed to create payment entry',
-            'error': serializer.errors
-        }, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            with db_transaction.atomic():
+                # Auto-approve if customer is not registered (no customer_user linked)
+                has_registered_customer = customer.customer_user is not None
+                status_value = 'confirmed' if not has_registered_customer else 'pending'
+                
+                payment_entry = PaymentEntry.objects.create(
+                    shop=shop,
+                    customer=customer,
+                    amount=amount,
+                    date=entry_date,
+                    payment_method=payment_method,
+                    status=status_value
+                )
+                
+                # Create notification for customer only if registered
+                if customer.customer_user and customer.customer_user.user:
+                    Notification.objects.create(
+                        user=customer.customer_user.user,
+                        notification_type='payment_entry',
+                        title='নতুন পেমেন্ট যোগ হয়েছে',
+                        message=f'আপনার জন্য {payment_entry.amount} টাকার নতুন পেমেন্ট যোগ হয়েছে। অনুগ্রহ করে নিশ্চিত করুন।'
+                    )
+                
+                return Response({
+                    'message': 'Payment entry created successfully',
+                    'payment_entry': PaymentEntrySerializer(payment_entry).data
+                }, status=status.HTTP_201_CREATED)
+        except Exception as e:
+            logger.error(f"Error creating payment entry: {str(e)}", exc_info=True)
+            return Response({
+                'message': 'Server Error',
+                'error': str(e)
+            }, status=status.HTTP_400_BAD_REQUEST)
 
 
 class PaymentEntryConfirmAPIView(APIView):
@@ -398,8 +441,8 @@ class PaymentEntryConfirmAPIView(APIView):
         
         try:
             payment_entry = PaymentEntry.objects.get(id=payment_id)
-            # Check if user is the customer
-            if payment_entry.customer.user != request.user:
+            # Check if user is the customer (via customer_user)
+            if not payment_entry.customer.customer_user or payment_entry.customer.customer_user.user != request.user:
                 return Response({
                     'message': 'You are not authorized to confirm this entry'
                 }, status=status.HTTP_403_FORBIDDEN)
@@ -476,13 +519,11 @@ class CustomerLedgerAPIView(APIView):
                 - 200 OK:
                 - 404 Not Found:
         """
+        from utils.shortcut import get_user_shop
+        
+        shop = get_user_shop(request.user)
         try:
-            shop = Shop.objects.get(owner=request.user)
             customer = Customer.objects.get(id=customer_id, shop=shop)
-        except Shop.DoesNotExist:
-            return Response({
-                'message': 'Shop not found'
-            }, status=status.HTTP_404_NOT_FOUND)
         except Customer.DoesNotExist:
             return Response({
                 'message': 'Customer not found'
@@ -554,12 +595,13 @@ class CustomerLedgerAPIView(APIView):
 class ShopLedgerAPIView(APIView):
     """
     Endpoint for shop ledger with all customers (shop owner view)
+    Returns all credit and payment entries including pending ones
     """
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
         """
-        Get shop ledger with all customers
+        Get shop ledger with all customers and all entries (including pending)
         Args:
             request (HttpRequest):
         Returns:
@@ -567,28 +609,36 @@ class ShopLedgerAPIView(APIView):
                 - 200 OK:
                 - 404 Not Found:
         """
-        try:
-            shop = Shop.objects.get(owner=request.user)
-        except Shop.DoesNotExist:
-            return Response({
-                'message': 'Shop not found'
-            }, status=status.HTTP_404_NOT_FOUND)
+        from utils.shortcut import get_user_shop
         
+        shop = get_user_shop(request.user)
+        
+        # Get all credit entries for this shop (including pending)
+        all_credits = CreditEntry.objects.filter(shop=shop).select_related('customer').order_by('-date', '-created_at')
+        
+        # Get all payment entries for this shop (including pending)
+        all_payments = PaymentEntry.objects.filter(shop=shop).select_related('customer').order_by('-date', '-created_at')
+        
+        # Serialize entries
+        credit_serializer = CreditEntrySerializer(all_credits, many=True)
+        payment_serializer = PaymentEntrySerializer(all_payments, many=True)
+        
+        # Calculate balances for each customer (only confirmed entries)
         customers = Customer.objects.filter(shop=shop)
         customer_ledgers = []
         
         for customer in customers:
-            credits = CreditEntry.objects.filter(
+            confirmed_credits = CreditEntry.objects.filter(
                 customer=customer,
                 status='confirmed'
             )
-            payments = PaymentEntry.objects.filter(
+            confirmed_payments = PaymentEntry.objects.filter(
                 customer=customer,
                 status='confirmed'
             )
             
-            total_credits = credits.aggregate(Sum('amount'))['amount__sum'] or 0
-            total_payments = payments.aggregate(Sum('amount'))['amount__sum'] or 0
+            total_credits = confirmed_credits.aggregate(Sum('amount'))['amount__sum'] or 0
+            total_payments = confirmed_payments.aggregate(Sum('amount'))['amount__sum'] or 0
             balance = total_credits - total_payments
             
             customer_ledgers.append({
@@ -610,6 +660,8 @@ class ShopLedgerAPIView(APIView):
                 'id': shop.id,
                 'name': shop.name
             },
+            'credits': credit_serializer.data,  # All credit entries including pending
+            'payments': payment_serializer.data,  # All payment entries including pending
             'customers': customer_ledgers,
             'total_outstanding_balance': total_outstanding
         }, status=status.HTTP_200_OK)
@@ -631,24 +683,32 @@ class MyLedgerAPIView(APIView):
                 - 200 OK:
         """
         # Get all shops where user is a customer
-        customers = Customer.objects.filter(user=request.user)
+        if not hasattr(request.user, 'customer_user'):
+            return Response({
+                'ledgers': [],
+                'count': 0
+            }, status=status.HTTP_200_OK)
+        
+        customers = Customer.objects.filter(customer_user=request.user.customer_user)
         
         shop_ledgers = []
         for customer in customers:
             shop = customer.shop
             
+            # Get all entries (including pending) for customer view
             credits = CreditEntry.objects.filter(
-                customer=customer,
-                status='confirmed'
+                customer=customer
             ).order_by('-date', '-created_at')
             
             payments = PaymentEntry.objects.filter(
-                customer=customer,
-                status='confirmed'
+                customer=customer
             ).order_by('-date', '-created_at')
             
-            total_credits = credits.aggregate(Sum('amount'))['amount__sum'] or 0
-            total_payments = payments.aggregate(Sum('amount'))['amount__sum'] or 0
+            # Calculate balance from confirmed entries only
+            confirmed_credits = credits.filter(status='confirmed')
+            confirmed_payments = payments.filter(status='confirmed')
+            total_credits = confirmed_credits.aggregate(Sum('amount'))['amount__sum'] or 0
+            total_payments = confirmed_payments.aggregate(Sum('amount'))['amount__sum'] or 0
             balance = total_credits - total_payments
             
             # Combine entries
@@ -684,7 +744,6 @@ class MyLedgerAPIView(APIView):
                 'shop': {
                     'id': shop.id,
                     'name': shop.name,
-                    'shop_type': shop.shop_type
                 },
                 'ledger': serializer.data,
                 'balance': {
@@ -714,22 +773,32 @@ class PendingEntriesAPIView(APIView):
             Response: JSONResponse
                 - 200 OK:
         """
-        customers = Customer.objects.filter(user=request.user)
+        if not hasattr(request.user, 'customer_user'):
+            return Response({
+                'pending_credits': [],
+                'pending_payments': [],
+                'count': 0
+            }, status=status.HTTP_200_OK)
+        
+        customers = Customer.objects.filter(customer_user=request.user.customer_user).select_related('shop')
         
         pending_credits = CreditEntry.objects.filter(
             customer__in=customers,
             status='pending'
-        ).order_by('-created_at')
+        ).select_related('customer', 'customer__shop').order_by('-created_at')
         
         pending_payments = PaymentEntry.objects.filter(
             customer__in=customers,
             status='pending'
-        ).order_by('-created_at')
+        ).select_related('customer', 'customer__shop').order_by('-created_at')
         
         credit_serializer = CreditEntrySerializer(pending_credits, many=True)
         payment_serializer = PaymentEntrySerializer(pending_payments, many=True)
         
+        logger.info(f"Customer {request.user.id} - Found {pending_credits.count()} pending credits and {pending_payments.count()} pending payments")
+        
         return Response({
             'pending_credits': credit_serializer.data,
-            'pending_payments': payment_serializer.data
+            'pending_payments': payment_serializer.data,
+            'count': pending_credits.count() + pending_payments.count()
         }, status=status.HTTP_200_OK)

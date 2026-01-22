@@ -8,14 +8,14 @@ from django.db import transaction as db_transaction
 from django.utils import timezone
 from datetime import timedelta
 
-from accounts.models import User, Notification, Customer, Subscription
+from django.contrib.auth.models import User
+from accounts.models import Notification, Customer, Subscription, ShopOwner, CustomerUser
 from shops.models import Shop
 
 from .serializers import (
     UserSerializer, UserRegistrationSerializer, UserLoginSerializer,
     NotificationSerializer, SubscriptionSerializer
 )
-from api.customers.serializers import CustomerSerializer, CustomerCreateSerializer
 
 logger = logging.getLogger(__name__)
 
@@ -31,43 +31,100 @@ class SignUpAPIView(APIView):
         Validate and register a new user
         Args:
             request (HttpRequest): request contains
-             - phone (str)
+             - phone (str) or phoneNumber (str)
              - password (str)
-             - first_name (str, optional)
-             - last_name (str, optional)
+             - firstName (str, optional)
+             - lastName (str, optional)
+             - userType (str, optional): 'dokandar' or 'customer'
         Returns:
             Response: JSONResponse
                 - 201 Created:
                 - 400 Bad Request:
         """
-        # The serializer expects 'phone' field and maps it to 'phone_number' via source parameter
-        serializer = UserRegistrationSerializer(data=request.data)
-        if serializer.is_valid():
-            try:
-                with db_transaction.atomic():
-                    user = serializer.save()
-                    # Create subscription with free trial
+        data = request.data
+        phone = data.get('phone') or data.get('phoneNumber')
+        password = data.get('password')
+        first_name = data.get('firstName') or data.get('first_name', '')
+        last_name = data.get('lastName') or data.get('last_name', '')
+        user_type = data.get('userType') or data.get('user_type', 'shop_owner')  # Default to shop owner
+        
+        # Normalize user_type (handle 'dokandar' as 'shop_owner')
+        if user_type == 'dokandar':
+            user_type = 'shop_owner'
+        
+        # Validation
+        if not phone:
+            return Response({
+                'message': 'Phone number is required'
+            }, status=status.HTTP_400_BAD_REQUEST)
+        
+        if not password:
+            return Response({
+                'message': 'Password is required'
+            }, status=status.HTTP_400_BAD_REQUEST)
+        
+        if len(password) < 6:
+            return Response({
+                'message': 'Password must be at least 6 characters long'
+            }, status=status.HTTP_400_BAD_REQUEST)
+        
+        # Check if user already exists (phone is stored as username)
+        if User.objects.filter(username=phone).exists():
+            return Response({
+                'message': 'User with this phone number already exists'
+            }, status=status.HTTP_409_CONFLICT)
+        
+        try:
+            with db_transaction.atomic():
+                # Normalize user_type
+                if user_type not in ['shop_owner', 'customer']:
+                    user_type = 'shop_owner'  # Default to shop owner
+                
+                # Create user with phone_number as username (like amal-backend pattern)
+                user = User.objects.create_user(
+                    username=phone,  # Use phone_number as username
+                    password=password,
+                    first_name=first_name,
+                    last_name=last_name,
+                    email=''  # Empty email by default
+                )
+                
+                # Create appropriate profile based on user_type
+                if user_type == 'shop_owner':
+                    # Create ShopOwner profile
+                    shop_owner = ShopOwner.objects.create(
+                        user=user,
+                        phone_number=phone
+                    )
+                    # Create subscription with free trial (only for shop owners)
                     Subscription.objects.create(user=user)
-                    # Generate tokens
-                    refresh = RefreshToken.for_user(user)
-                    return Response({
-                        'message': 'Registration successful',
-                        'user': UserSerializer(user).data,
-                        'tokens': {
-                            'refresh': str(refresh),
-                            'access': str(refresh.access_token),
-                        }
-                    }, status=status.HTTP_201_CREATED)
-            except Exception as e:
-                logger.error(f"Error during user registration: {str(e)}", exc_info=True)
+                elif user_type == 'customer':
+                    # Create CustomerUser profile
+                    customer_user = CustomerUser.objects.create(
+                        user=user,
+                        phone_number=phone
+                    )
+                    # Link existing Customer records (from all shops) with this phone number
+                    Customer.objects.filter(phone_number=phone, customer_user__isnull=True).update(customer_user=customer_user)
+                
+                # Generate tokens
+                refresh = RefreshToken.for_user(user)
+                
                 return Response({
-                    'message': 'Server Error. Please try again later.',
-                    'error': str(e)
-                }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-        return Response({
-            'message': 'Registration failed',
-            'error': serializer.errors
-        }, status=status.HTTP_400_BAD_REQUEST)
+                    'message': 'Registration successful',
+                    'user': UserSerializer(user).data,
+                    'userType': user_type,
+                    'tokens': {
+                        'refresh': str(refresh),
+                        'access': str(refresh.access_token),
+                    }
+                }, status=status.HTTP_201_CREATED)
+        except Exception as e:
+            logger.error(f"Error during user registration: {str(e)}", exc_info=True)
+            return Response({
+                'message': 'Server Error. Please try again later.',
+                'error': str(e)
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 class SignInAPIView(APIView):
@@ -81,36 +138,81 @@ class SignInAPIView(APIView):
         Authenticate user and return JWT tokens
         Args:
             request (HttpRequest): request contains
-             - phone (str)
+             - phone (str) or phoneNumber (str)
              - password (str)
         Returns:
             Response: JSONResponse
                 - 200 OK:
                 - 400 Bad Request:
         """
-        # Handle both camelCase and snake_case
-        data = request.data.copy()
-        if 'phone' in data:
-            data['phone'] = data['phone']
-        elif 'phone_number' in data:
-            data['phone'] = data.pop('phone_number')
+        data = request.data
+        phone_number = data.get('phone') or data.get('phoneNumber')
+        password = data.get('password')
         
-        serializer = UserLoginSerializer(data=data)
-        if serializer.is_valid():
-            user = serializer.validated_data['user']
-            refresh = RefreshToken.for_user(user)
+        # Validation
+        if not phone_number or not password:
             return Response({
-                'message': 'Login successful',
-                'user': UserSerializer(user).data,
-                'tokens': {
-                    'refresh': str(refresh),
-                    'access': str(refresh.access_token),
-                }
-            }, status=status.HTTP_200_OK)
+                'message': 'Must include phone and password.'
+            }, status=status.HTTP_400_BAD_REQUEST)
+        
+        from django.contrib.auth import authenticate
+        user = authenticate(username=phone_number, password=password)
+        
+        if not user:
+            return Response({
+                'message': 'Invalid phone number or password.'
+            }, status=status.HTTP_400_BAD_REQUEST)
+        
+        if not user.is_active:
+            return Response({
+                'message': 'User account is disabled.'
+            }, status=status.HTTP_400_BAD_REQUEST)
+        
+        # Intelligently determine user type from profile models
+        user_type = None
+        
+        # Check if user has ShopOwner profile
+        if hasattr(user, 'shop_owner'):
+            user_type = 'shop_owner'
+        # Check if user has CustomerUser profile
+        elif hasattr(user, 'customer_user'):
+            user_type = 'customer'
+        # Fallback: determine from relationships
+        else:
+            # Check if user has a shop (shop owner)
+            if Shop.objects.filter(owner=user).exists():
+                user_type = 'shop_owner'
+                # Create ShopOwner profile if missing
+                shop_owner, _ = ShopOwner.objects.get_or_create(
+                    user=user,
+                    defaults={'phone_number': user.username}
+                )
+            # Check if user has customer records (customer)
+            elif hasattr(user, 'customer_user') and Customer.objects.filter(customer_user=user.customer_user).exists():
+                user_type = 'customer'
+                # Create CustomerUser profile if missing
+                customer_user, _ = CustomerUser.objects.get_or_create(
+                    user=user,
+                    defaults={'phone_number': user.username}
+                )
+            else:
+                # Default to shop_owner if nothing found
+                user_type = 'shop_owner'
+                ShopOwner.objects.get_or_create(
+                    user=user,
+                    defaults={'phone_number': user.username}
+                )
+        
+        refresh = RefreshToken.for_user(user)
         return Response({
-            'message': 'Login failed',
-            'error': serializer.errors
-        }, status=status.HTTP_400_BAD_REQUEST)
+            'message': 'Login successful',
+            'user': UserSerializer(user).data,
+            'userType': user_type,
+            'tokens': {
+                'refresh': str(refresh),
+                'access': str(refresh.access_token),
+            }
+        }, status=status.HTTP_200_OK)
 
 
 class ProfileAPIView(APIView):
@@ -141,17 +243,26 @@ class ProfileAPIView(APIView):
                 - 200 OK:
                 - 400 Bad Request:
         """
-        serializer = UserSerializer(request.user, data=request.data, partial=False)
-        if serializer.is_valid():
-            serializer.save()
-            return Response({
-                'message': 'Profile updated successfully',
-                'user': serializer.data
-            }, status=status.HTTP_200_OK)
+        user = request.user
+        data = request.data
+        first_name = data.get('firstName') or data.get('first_name')
+        last_name = data.get('lastName') or data.get('last_name')
+        email = data.get('email')
+        
+        # Update user fields
+        if first_name is not None:
+            user.first_name = first_name
+        if last_name is not None:
+            user.last_name = last_name
+        if email is not None:
+            user.email = email
+        
+        user.save()
+        
         return Response({
-            'message': 'Failed to update profile',
-            'error': serializer.errors
-        }, status=status.HTTP_400_BAD_REQUEST)
+            'message': 'Profile updated successfully',
+            'user': UserSerializer(user).data
+        }, status=status.HTTP_200_OK)
 
     def patch(self, request):
         """
@@ -163,17 +274,26 @@ class ProfileAPIView(APIView):
                 - 200 OK:
                 - 400 Bad Request:
         """
-        serializer = UserSerializer(request.user, data=request.data, partial=True)
-        if serializer.is_valid():
-            serializer.save()
-            return Response({
-                'message': 'Profile updated successfully',
-                'user': serializer.data
-            }, status=status.HTTP_200_OK)
+        user = request.user
+        data = request.data
+        first_name = data.get('firstName') or data.get('first_name')
+        last_name = data.get('lastName') or data.get('last_name')
+        email = data.get('email')
+        
+        # Update user fields
+        if first_name is not None:
+            user.first_name = first_name
+        if last_name is not None:
+            user.last_name = last_name
+        if email is not None:
+            user.email = email
+        
+        user.save()
+        
         return Response({
-            'message': 'Failed to update profile',
-            'error': serializer.errors
-        }, status=status.HTTP_400_BAD_REQUEST)
+            'message': 'Profile updated successfully',
+            'user': UserSerializer(user).data
+        }, status=status.HTTP_200_OK)
 
 
 class NotificationListAPIView(APIView):
@@ -249,188 +369,54 @@ class NotificationReadAllAPIView(APIView):
         }, status=status.HTTP_200_OK)
 
 
-class CustomerAPIView(APIView):
+class CustomerShopsAPIView(APIView):
     """
-    Endpoint for customer management
+    Endpoint for customers to see shops they are linked to
     """
     permission_classes = [IsAuthenticated]
 
-    def get(self, request, customer_id=None):
+    def get(self, request):
         """
-        List all customers or get specific customer
+        Get all shops where the user is registered as a customer
         Args:
             request (HttpRequest):
-            customer_id (int, optional):
         Returns:
             Response: JSONResponse
                 - 200 OK:
-                - 404 Not Found:
         """
-        try:
-            shop = Shop.objects.get(owner=request.user)
-        except Shop.DoesNotExist:
+        from transactions.models import CreditEntry, PaymentEntry
+        from django.db.models import Sum
+        
+        # Get all Customer records linked to this user's CustomerUser profile
+        if not hasattr(request.user, 'customer_user'):
             return Response({
-                'message': 'Shop not found. Please create a shop first.'
-            }, status=status.HTTP_404_NOT_FOUND)
+                'shops': [],
+                'count': 0
+            }, status=status.HTTP_200_OK)
         
-        if customer_id:
-            try:
-                customer = Customer.objects.get(id=customer_id, shop=shop)
-                serializer = CustomerSerializer(customer)
-                return Response(serializer.data, status=status.HTTP_200_OK)
-            except Customer.DoesNotExist:
-                return Response({
-                    'message': 'Customer not found'
-                }, status=status.HTTP_404_NOT_FOUND)
+        customer_records = Customer.objects.filter(customer_user=request.user.customer_user).select_related('shop')
         
-        customers = Customer.objects.filter(shop=shop)
-        serializer = CustomerSerializer(customers, many=True)
+        shops_data = []
+        for customer in customer_records:
+            shop = customer.shop
+            # Calculate balance from confirmed transactions
+            credits = CreditEntry.objects.filter(customer=customer, status='confirmed').aggregate(Sum('amount'))['amount__sum'] or 0
+            payments = PaymentEntry.objects.filter(customer=customer, status='confirmed').aggregate(Sum('amount'))['amount__sum'] or 0
+            balance = float(credits - payments)
+            
+            shops_data.append({
+                'shop_id': shop.id,
+                'shop_name': shop.name,
+                'shop_type': shop.shop_type,
+                'customer_id': customer.id,
+                'customer_name': customer.name,
+                'balance': balance,
+            })
+        
         return Response({
-            'customers': serializer.data
+            'shops': shops_data,
+            'count': len(shops_data)
         }, status=status.HTTP_200_OK)
-
-    def post(self, request):
-        """
-        Create a new customer
-        Args:
-            request (HttpRequest): request contains
-             - phone (str)
-             - name (str, optional)
-        Returns:
-            Response: JSONResponse
-                - 201 Created:
-                - 400 Bad Request:
-        """
-        try:
-            shop = Shop.objects.get(owner=request.user)
-        except Shop.DoesNotExist:
-            return Response({
-                'message': 'Shop not found. Please create a shop first.'
-            }, status=status.HTTP_404_NOT_FOUND)
-        
-        # Handle camelCase from frontend
-        data = request.data.copy()
-        if 'phone' in data:
-            data['phone_number'] = data.pop('phone')
-        
-        serializer = CustomerCreateSerializer(data=data)
-        if serializer.is_valid():
-            try:
-                phone_number = serializer.validated_data['phone_number']
-                
-                # Check if customer already exists
-                customer, created = Customer.objects.get_or_create(
-                    shop=shop,
-                    phone_number=phone_number,
-                    defaults=serializer.validated_data
-                )
-                
-                if not created:
-                    # Update existing customer
-                    for key, value in serializer.validated_data.items():
-                        setattr(customer, key, value)
-                    customer.save()
-                
-                # Try to find or create user account for customer
-                user, user_created = User.objects.get_or_create(
-                    phone_number=phone_number,
-                    defaults={'username': phone_number, 'is_active': True}
-                )
-                customer.user = user
-                customer.save()
-                
-                # Send notification to customer (if they have an account)
-                if user_created or not user.is_active:
-                    Notification.objects.create(
-                        user=user,
-                        notification_type='general',
-                        title='Welcome to Lenden',
-                        message=f'You have been added as a customer to {shop.name}. You can now view your ledger.'
-                    )
-                
-                return Response({
-                    'message': 'Customer created/updated successfully',
-                    'customer': CustomerSerializer(customer).data
-                }, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
-            except Exception as e:
-                logger.error(f"Error creating customer: {str(e)}", exc_info=True)
-                return Response({
-                    'message': 'Server Error',
-                    'error': str(e)
-                }, status=status.HTTP_400_BAD_REQUEST)
-        
-        return Response({
-            'message': 'Failed to create customer',
-            'error': serializer.errors
-        }, status=status.HTTP_400_BAD_REQUEST)
-
-    def put(self, request, customer_id):
-        """
-        Update customer details (full update)
-        Args:
-            request (HttpRequest):
-            customer_id (int):
-        Returns:
-            Response: JSONResponse
-                - 200 OK:
-                - 404 Not Found:
-        """
-        try:
-            shop = Shop.objects.get(owner=request.user)
-            customer = Customer.objects.get(id=customer_id, shop=shop)
-            serializer = CustomerSerializer(customer, data=request.data, partial=False)
-            if serializer.is_valid():
-                serializer.save()
-                return Response({
-                    'message': 'Customer updated successfully',
-                    'customer': serializer.data
-                }, status=status.HTTP_200_OK)
-            return Response({
-                'message': 'Failed to update customer',
-                'error': serializer.errors
-            }, status=status.HTTP_400_BAD_REQUEST)
-        except Shop.DoesNotExist:
-            return Response({
-                'message': 'Shop not found'
-            }, status=status.HTTP_404_NOT_FOUND)
-        except Customer.DoesNotExist:
-            return Response({
-                'message': 'Customer not found'
-            }, status=status.HTTP_404_NOT_FOUND)
-
-    def patch(self, request, customer_id):
-        """
-        Update customer details (partial update)
-        Args:
-            request (HttpRequest):
-            customer_id (int):
-        Returns:
-            Response: JSONResponse
-                - 200 OK:
-                - 404 Not Found:
-        """
-        try:
-            shop = Shop.objects.get(owner=request.user)
-            customer = Customer.objects.get(id=customer_id, shop=shop)
-            serializer = CustomerSerializer(customer, data=request.data, partial=True)
-            if serializer.is_valid():
-                serializer.save()
-                return Response({
-                    'message': 'Customer updated successfully',
-                    'customer': serializer.data
-                }, status=status.HTTP_200_OK)
-            return Response({
-                'message': 'Failed to update customer',
-                'error': serializer.errors
-            }, status=status.HTTP_400_BAD_REQUEST)
-        except Shop.DoesNotExist:
-            return Response({
-                'message': 'Shop not found'
-            }, status=status.HTTP_404_NOT_FOUND)
-        except Customer.DoesNotExist:
-            return Response({
-                'message': 'Customer not found'
-            }, status=status.HTTP_404_NOT_FOUND)
 
 
 class SubscriptionAPIView(APIView):
